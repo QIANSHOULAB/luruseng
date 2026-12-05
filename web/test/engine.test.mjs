@@ -652,3 +652,41 @@ for (const path of ['gemini', 'dagj', 'claude']) {
 
 // 184 越用越准的那几条也跟着跑（CI 的单测清单在 web.yml 里，这台推不了 workflow：挂在这里）
 import './learn.test.mjs';
+
+// ---------------------------------------------------------------- 349 标题方向最后拍板（大脑说的 / 本机认的）
+test('349 Gemini read: the local look decides the side, and says so', async () => {
+  const srv = server();
+  const seen = [];
+  const { photosOut, logs } = await go(photos(2), srv, { orientIt: async (file) => { seen.push(file.name); return 'bottom'; } });
+  assert.deepEqual(seen.sort(), ['img_0.jpg', 'img_1.jpg']);
+  assert.ok(photosOut.every((p) => p.side === 'bottom'));
+  assert.ok(logs.some((m) => /标题在下边/.test(m) && /上边/.test(m)));
+});
+
+test('349 local look cannot tell or breaks: keep what the brain said', async () => {
+  let srv = server();
+  let r = await go(photos(1), srv, { orientIt: async () => '' });
+  assert.equal(r.photosOut[0].side, 'top');
+  srv = server();
+  r = await go(photos(1), srv, { orientIt: async () => { throw new Error('no models'); } });
+  assert.equal(r.photosOut[0].side, 'top');
+  assert.ok(r.logs.some((m) => /本机认方向没成/.test(m)));
+});
+
+test('349 settleSide: agreeing brains (Claude, butler) are trusted; missing or split sides go to the local look', async () => {
+  let asked = 0;
+  const eng = new Engine({ keys: [K1], model: C.DEFAULT_MODEL, prepare, orientIt: async () => { asked++; return 'right'; } });
+  const it = { no: 1, file: { name: 'a.jpg' } };
+  eng.by.set(it.file, 'claude');
+  assert.equal(await eng.settleSide(it, 'top', ['top', 'top']), 'top');
+  eng.by.set(it.file, 'dagj');
+  assert.equal(await eng.settleSide(it, 'left', ['left']), 'left');
+  assert.equal(asked, 0);
+  assert.equal(await eng.settleSide(it, '', ['', '']), 'right');                 // 哪一遍都没说
+  assert.equal(await eng.settleSide(it, 'top', ['top', 'bottom']), 'right');      // 两遍说得不一样
+  eng.by.set(it.file, 'gemini');
+  assert.equal(await eng.settleSide(it, 'top', ['top', 'top']), 'right');         // 谷歌说的要复核
+  assert.equal(asked, 3);
+  const bare = new Engine({ keys: [K1], model: C.DEFAULT_MODEL, prepare });
+  assert.equal(await bare.settleSide(it, '', ['']), '');                          // 没有本机认字（电脑版测试、老页面）：照旧
+});

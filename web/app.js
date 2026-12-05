@@ -12,6 +12,7 @@ import { Inbox } from './inbox.js';
 import { Butler, fit, label as pairLabel } from './dagj.js';
 import { Claude } from './claude.js';
 import { Quad } from './quadui.js';
+import * as O from './orient.js';
 import * as LN from './learn.js';
 
 const $ = (s) => document.querySelector(s);
@@ -828,6 +829,8 @@ async function start(auto = false, woke = false, steal = false) {
       },
       prepare: (file, enhance) => exclusive(async () => I.prepare(await openFor(file, !enhance), enhance)),
       stampIt: (file, no, side) => exclusive(async () => I.stamp(await openFor(file, false), no, side)),
+      // 349 本机认方向：开图、缩小在排队里做（一次只开一张大图），认字在 worker 里排它自己的队；大图留着给后面印编号用
+      orientIt: async (file) => (await O.orient(await exclusive(async () => I.draw(await openFor(file, true), O.SIDE)))).side,
     });
     if (lost) eng.stop();
     const tagOf = (no) => String(no).padStart(width, '0');

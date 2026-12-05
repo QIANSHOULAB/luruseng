@@ -25,8 +25,9 @@ function when(ms) { const d = new Date(ms); return `${two(d.getMonth() + 1)}-${t
 
 export class Engine {
   // prepare(file, enhance) -> base64 JPG；stampIt(file, no, side) -> 印好编号的照片（可空）
+  // orientIt(file) -> 本机认出的标题方向（349，可空；认不出回 ''）
   constructor({ keys, model, spec = null, names = [], hints = '', reads = C.READS, log = () => {}, base,
-    fetchImpl, clock = () => Date.now(), sleep = null, prepare, stampIt = null, butler = null, claude = null,
+    fetchImpl, clock = () => Date.now(), sleep = null, prepare, stampIt = null, orientIt = null, butler = null, claude = null,
     learned = '', keepSent = false }) {
     this.keys = new C.Keys(keys, clock);
     this.model = C.modelName(model);
@@ -41,6 +42,7 @@ export class Engine {
     this._sleep = sleep;
     this.prepare = prepare;
     this.stampIt = stampIt;
+    this.orientIt = orientIt;
     this.butler = butler;                      // 089 dagj.Butler：配上了就每张先问大管家，问不成跳回 Gemini
     this.claude = claude;                      // 167 claude.Claude：配上了大管家的，每张先走 Claude API（钥匙在中转站），没成再问大管家
     this.by = new Map();                       // 照片 -> 谁认的（'claude' / 'dagj' / 'gemini'）
@@ -238,7 +240,7 @@ export class Engine {
     if (this.reads === 1) {
       const [recs, side] = await reader(jpeg, name);
       const one = [recs.map(clean)];
-      return [readsOf(vote(one), one), side];
+      return [readsOf(vote(one), one), side, [side]];
     }
     const enh = this.prepare(file, true);      // 093：加强那张边认第一遍边做，第一遍不等它（一批交得多，别都堵在做图上）
     enh.catch(() => {});
@@ -263,7 +265,24 @@ export class Engine {
     if (!reads.length) throw errs[0];
     const out = vote(reads);
     if (reads.length === 1) for (const r of out) r.single = true;
-    return [readsOf(out, reads), C.pickSide(sides)];
+    return [readsOf(out, reads), C.pickSide(sides), sides];
+  }
+
+  // 349 标题在哪边，最后拍板：大脑几遍说得一样（Claude、大管家）就照它；一遍都没说、几遍说得不一样、或者是谷歌认的
+  // （09:21 那批倒着的就是谷歌顶上时认的），本机认字四个方向各试一次，认得出就听本机的。本机下不来、认不出：照旧用大脑说的
+  async settleSide(it, side, sides) {
+    if (!this.orientIt || this.stopped) return side;
+    const known = sides.filter(Boolean), by = this.by.get(it.file) || '';
+    if (side && new Set(known).size === 1 && by !== 'gemini') return side;
+    try {
+      const mine = await this.orientIt(it.file);
+      const say = (x) => t({ top: 'side.top', right: 'side.right', bottom: 'side.bottom', left: 'side.left' }[x] || 'side.none');
+      if (mine && mine !== side) this.log(t('eng.orient', { tag: two(it.no), side: say(mine), was: say(side) }));
+      return mine || side;
+    } catch (e) {
+      this.log(t('eng.orientErr', { tag: two(it.no), e: String(e.message || e).slice(0, 80) }));
+      return side;
+    }
   }
 
   // items: [{no, file}]（按拍摄顺序编好号）。认完一张马上交给 onPhoto（马上存：页面被关了也只丢手上这几张）；
@@ -275,7 +294,9 @@ export class Engine {
     const one = async (it) => {
       let recs, side, err = '', stamped = null;
       try {
-        [recs, side] = await this.recognize(it.file);
+        let sides;
+        [recs, side, sides] = await this.recognize(it.file);
+        side = await this.settleSide(it, side, sides || [side]);
       } catch (e) {
         if (e instanceof C.Stopped || e instanceof C.Fatal) throw e;
         return { recs: null, err: e instanceof C.ApiError ? e.raw() : `${e.name || 'Error'}：${e.message}` };

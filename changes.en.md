@@ -2,6 +2,10 @@
 
 When there's a new version, the app shows you the sections newer than the one you have.
 
+## 1.13.11
+- Web: photos shot upside down or sideways now come out upright in review, in the numbered photos and in downloads, even while Claude is out and the Butler and Google cover.
+- When Google read it, the reads disagree, or nobody said where the title is, the monk looks for itself in all four directions on your phone and puts the side with TOOL REQUEST FORM on top. No brain needed, works offline. First time downloads about 22 MB (skip it if you've used Dubiao or Qianye). Wrong turn? ↺ ↻ still work, and the original photo is never touched.
+
 ## 1.13.10
 - Connected to the Butler? The monk now gets better the more you use it. Boxes you fix, mark Correct or pick a guess for in review go to the Butler along with that photo. It learns which letters it keeps misreading and reminds itself next time, and the boxes you always wave through stop turning red. On desktop, fixes you make in Excel and save count too.
 - On by default. Switch off “Teach the Butler” in Settings and nothing is kept or sent. Not connected to the Butler? Nothing leaves your device and the switch doesn’t even show.
