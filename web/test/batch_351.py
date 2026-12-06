@@ -1,4 +1,4 @@
-"""351 一个班一批：接着放进同一批、核对开着时又进照片、跨批翻页、删了另起、干到一半关掉重开（假谷歌）。
+"""351 接着放进同一批 · 352 核对完才算一批：接着放、封口、导出前的拦、核对开着时又进照片、跨批翻页、删了另起、干到一半关掉重开（假谷歌）。
 
 跑：python web/test/batch_351.py [截图放哪]
 要：playwright（chromium）、Pillow、cryptography；本机只装了 Edge 就设 E2E_CHANNEL=msedge
@@ -21,11 +21,16 @@ os.makedirs(SHOTS, exist_ok=True)
 errors = []
 
 RUNS = '''async () => { const S = await import('./store.js'); const st = await S.openStore();
-    return (await st.all('runs')).sort((a, b) => a[0] < b[0] ? -1 : 1).map(([id, r]) => ({ id, total: r.total, lastIn: r.lastIn,
+    return (await st.all('runs')).sort((a, b) => a[0] < b[0] ? -1 : 1).map(([id, r]) => ({ id, total: r.total, lastIn: r.lastIn, sealed: r.sealed, seen: r.seen,
         nos: r.rows.map(x => x.no), kinds: r.rows.map(x => x.kind), opr: r.rows.map(x => x.values && String(x.values.opr_no)),
         photos: [...r.photos].sort((a, b) => a - b) })); }'''
 AGE = '''async ([id, ms]) => { const S = await import('./store.js'); const st = await S.openStore();
     const r = await st.get('runs', id); r.lastIn = Date.now() - ms; await st.put('runs', id, r); }'''
+UNSEAL = '''async (id) => { const S = await import('./store.js'); const st = await S.openStore();
+    const r = await st.get('runs', id); r.sealed = 0; await st.put('runs', id, r); }'''
+REDDEN = '''async ([id, no]) => { const S = await import('./store.js'); const st = await S.openStore();
+    const r = await st.get('runs', id); r.sealed = 0; r.seen = [1];
+    for (const x of r.rows) x.red = x.no === no ? ['mo'] : []; r.rev = (r.rev || 0) + 1; await st.put('runs', id, r); }'''
 IDLE = '() => !document.querySelector("#start").disabled'
 HOUR = 3_600_000
 
@@ -109,6 +114,7 @@ def main():
         until('头一批', lambda r: len(r) == 1 and r[0]['nos'] == [1, 2])
         idle()
         close_viewer()
+        p.evaluate(AGE, [p.evaluate(RUNS)[0]['id'], 20 * HOUR])                  # 没封口：隔 20 小时照样接
         add(302)
         p.click('#start')
         runs = until('接着放', lambda r: len(r) == 1 and r[0]['nos'] == [1, 2, 3, 4])
@@ -118,7 +124,7 @@ def main():
         assert any('接着往' in x and '3–4' in x for x in p.eval_on_selector_all('#log p', 'ps => ps.map(p => p.textContent)'))
         p.wait_for_selector('#dlg-view[open]')                                    # 干完自动打开，停在这一轮头一张
         info('第 3 张 / 共 4 张')
-        assert re.fullmatch(r'\d\d-\d\d \d\d:\d\d(–(\d\d-\d\d )?\d\d:\d\d)? 这批（4 张）', label()), label()
+        assert re.fullmatch(r'\d\d-\d\d \d\d:\d\d(–(\d\d-\d\d )?\d\d:\d\d)? 这批（4 张） · 还在攒', label()), label()
         print('  ✓ 接着放进同一批', flush=True)
 
         # 核对开着这批、正改着一格，又来 2 张（来图就干）：张数长上去，手上那格不动，改完两边都在
@@ -146,8 +152,17 @@ def main():
         close_viewer()
         print('  ✓ 核对开着时接着放', flush=True)
 
-        # 隔了 9 小时：另起一批。翻过头尾进前一批、后一批
-        p.evaluate(AGE, [runs[0]['id'], 9 * HOUR])
+        # 下载过：封口，下拉里不再写「还在攒」；再来的照片另起一批。翻过头尾进前一批、后一批
+        p.click('#check')
+        p.wait_for_selector('#vpanel dd.edit')
+        assert '还在攒' in label(), label()
+        with p.expect_download():
+            p.click('#vxlsx')
+            if '没瞧' in p.inner_text('#vinfo'):
+                p.click('#vxlsx')
+        until('下载封口', lambda r: r[0]['sealed'])
+        assert '还在攒' not in label(), label()
+        close_viewer()
         add(306)
         runs = until('另起', lambda r: len(r) == 2 and r[1]['nos'] == [1, 2])
         idle()
@@ -170,7 +185,7 @@ def main():
         print('  ✓ 跨批翻页', flush=True)
 
         # 删掉最近那批：下一张另起，不倒着塞回更早那批（它离现在还不到 8 小时）
-        p.evaluate(AGE, [first, HOUR])
+        p.evaluate(UNSEAL, first)
         p.click('#vdel')
         p.click('#askok')
         until('删了', lambda r: len(r) == 1)
@@ -197,6 +212,38 @@ def main():
         assert runs[1]['photos'] == [1, 2, 3, 4], runs
         idle()
         print('  ✓ 干到一半关掉重开', flush=True)
+
+        # 导出前的拦：3 号有红格子、没翻到过。主窗口点下载：跳过去、不下载、不封口；再点照样下载、封口
+        close_viewer()
+        p.evaluate(REDDEN, [last, 3])
+        got = []
+        p.on('download', lambda d: got.append(d.suggested_filename))
+        p.click('#result')
+        info('没瞧')
+        p.wait_for_timeout(700)
+        runs = p.evaluate(RUNS)
+        assert p.input_value('#vnum') == '3' and not got and runs[1]['sealed'] == 0 and 3 in runs[1]['seen'], (got, runs)
+        p.screenshot(path=os.path.join(SHOTS, '352-导出前拦一下.png'))
+        with p.expect_download():
+            p.click('#vxlsx')
+        until('第二下封口', lambda r: r[1]['sealed'])
+        # 复制整批、编号照片各自封口；全翻过的一下就走
+        for button in ('#vcopy', '#vzip'):
+            p.evaluate(UNSEAL, last)
+            close_viewer()
+            p.click('#check')
+            p.wait_for_selector('#vpanel dd.edit')
+            p.select_option('#vruns', last)
+            p.wait_for_timeout(500)
+            p.click(button)
+            until(button, lambda r: r[1]['sealed'])
+        # 主窗口下载结果也封口
+        close_viewer()
+        p.evaluate(UNSEAL, last)
+        with p.expect_download():
+            p.click('#result')
+        until('主窗口下载', lambda r: r[1]['sealed'])
+        print('  ✓ 封口和导出前的拦', flush=True)
         browser.close()
     assert not errors, '\n'.join(errors)
     print(f'全过 · 截图在 {SHOTS}')

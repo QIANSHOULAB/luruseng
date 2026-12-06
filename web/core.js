@@ -6,7 +6,7 @@ import './strings.js';
 const t = (k, v) => globalThis.LURU_I18N.t(k, v);
 const list = (a) => globalThis.LURU_I18N.list(a);
 
-export const VERSION = '1.13.12';
+export const VERSION = '1.13.13';
 export const MANUAL_STOP = '手动停止';      // 点了「停止」（只当记号比，给人看的字在 strings.js）
 export const API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 export const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
@@ -1815,22 +1815,37 @@ export function tally(rows) {
   return { ok: ok.size, failed: bad.size, records };
 }
 
-// ---------------------------------------------------------------- 351 一个班一批
-export const JOIN_GAP = 8 * 3600_000;   // 隔了这么久没新照片，才另起一批
-
+// ---------------------------------------------------------------- 351 接着放进同一批 · 352 核对完才算一批
 // 这批最后一张照片是什么时候进来的（毫秒）。老批没记：按开批的时间（run.at 是世界时）
 export function lastIn(run) { return Number(run.lastIn) || Date.parse(`${run.at}Z`) || 0; }
 
-// 新照片（arrived：进来的时刻）接着放进哪批：同一个类别里最后进过照片的那批，隔了不到 gap 就是它，否则 null（另起一批）
+// run.sealed：0 = 还没拿出去过（还在攒）；毫秒 = 拿出去的时刻，封口了。352 以前开的批没这一格：一律当封了
+export const sealed = (run) => run.sealed !== 0;
+
+// 新照片接着放进哪批：同一个类别里最后进过照片的那批，没封口就是它（隔多久都算），否则 null（另起一批）
 // shut：{类别: 毫秒} 删掉的批最后进照片的时刻——最近那批删了就另起，不往更早的批里倒着放
-export function joinRun(runs, cat, arrived, shut = {}, gap = JOIN_GAP) {
+export function joinRun(runs, cat, shut = {}) {
   let best = null;
   for (const r of runs) {
     if (!r || r.cat !== cat) continue;
     if (!best || lastIn(r) > lastIn(best) || (lastIn(r) === lastIn(best) && r.id > best.id)) best = r;
   }
-  if (!best || !(gap > 0) || lastIn(best) <= (shut[cat] || 0) || arrived - lastIn(best) >= gap) return null;
+  if (!best || sealed(best) || lastIn(best) <= (shut[cat] || 0)) return null;
   return best;
+}
+
+// 存一批之前：别处（另一个窗口、刚点的下载）记下的封口时刻和「翻到过」别被手上这份盖掉。两样都只增不减
+export function keepMarks(into, from) {
+  if (into.sealed === 0 && from.sealed) into.sealed = from.sealed;
+  if (from.seen) into.seen = [...new Set([...(into.seen || []), ...from.seen])].sort((a, b) => a - b);
+  return into;
+}
+
+// 带红格子、核对里一次都没翻到过的号（从小到大）。352 以前开的批没记过翻到哪：不拦
+export function unseenRed(run) {
+  if (run.sealed === undefined) return [];
+  const seen = new Set(run.seen || []);
+  return [...new Set(run.rows.filter((r) => r.kind === 'rec' && (r.red || []).length && !seen.has(r.no)).map((r) => r.no))].sort((a, b) => a - b);
 }
 
 // 这批里有哪些号（认出来的、记了空行的、存了编号照片的），从小到大

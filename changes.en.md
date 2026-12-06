@@ -2,6 +2,11 @@
 
 When there's a new version, the app shows you the sections newer than the one you have.
 
+## 1.13.13
+- Web: a batch ends when you take it out. Download, Fill company book, Copy all or Photo zip seals it. Until then new photos keep piling in, even days later, and the menu says “still hoarding”.
+- Try to leave with a red photo you never looked at and the monk walks you over first. Click again and off you go.
+- Two records on one photo now both update in place when you refill the company book.
+
 ## 1.13.12
 - Web: one shift, one batch. Shoot as you go and every photo lands in the same batch, numbers still counting up. It takes 8 quiet hours (or a new category) to start another. The menu shows when it ran and how many.
 - In Review, Next on the last photo rolls into the following batch, and Prev on the first one goes back.

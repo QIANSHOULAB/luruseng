@@ -267,3 +267,19 @@ test('351 一个班一批：先填 1–8，再来 4 张后再填，1–8 就地�
   const oct = await (await open(again.bytes)).get('xl/worksheets/sheet2.xml');
   assert.ok(rowXml(oct, 9).includes('>9441<') && rowXml(oct, 18).includes('>T12<'), rowXml(oct, 18));
 });
+
+test('352 一张照片两条记录：填过、改了、再填，两行都就地改', async () => {
+  const rows = [row(1, { t_no: 'T11' }), row(1, { t_no: 'T12' }), row(2)];
+  const first = await F.fillBook(await companyBook(), rows, { JSZip });
+  assert.deepEqual(first.placed.map((p) => [p.no, p.k]), [[1, 0], [1, 1], [2, 0]]);
+  const fixed = [row(1, { t_no: 'T11', setter: '9441' }), row(1, { t_no: 'T12', setter: '9441' }), row(2)];
+  const again = await F.fillBook(first.bytes, fixed, { JSZip, before: first.placed });
+  assert.deepEqual(again.updated.map((u) => u.r), [7, 8]);
+  assert.deepEqual([again.total, again.dup, again.kept], [0, 0, []]);
+  const third = await F.fillBook(again.bytes, fixed, { JSZip, before: again.placed });
+  assert.deepEqual([third.bytes, third.kept], [null, []]);
+  // 以前记的一个号只有一条（最后写的那条）：认给最后一条，别把第一条写进它那行
+  const old = first.placed.filter((p) => !(p.no === 1 && p.k === 0)).map(({ k, ...p }) => p);
+  const legacy = await F.fillBook(first.bytes, rows, { JSZip, before: old });
+  assert.deepEqual([legacy.bytes, legacy.dup, legacy.kept], [null, 1, []]);
+});

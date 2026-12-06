@@ -555,9 +555,46 @@ function runId(d = new Date()) {
 }
 
 // ---------------------------------------------------------------- 351 一批会接着放照片：谁写谁记一笔，两边拿同一份
-async function putRun(run) {                    // rev：这批改过几回。核对里手上那份旧了，看它就知道
+let writing = Promise.resolve();                // 写 runs 排队：读一下再写的中间不插别的
+const queued = (job) => (writing = writing.catch(() => {}).then(job));
+async function write(run) {                     // rev：这批改过几回。核对里手上那份旧了，看它就知道
   run.rev = (run.rev || 0) + 1;
   await S.st.put('runs', run.id, run);
+}
+const putRun = (run) => queued(async () => {
+  const d = await S.st.get('runs', run.id).catch(() => null);
+  if (d && d !== run) C.keepMarks(run, d);      // 352：别处记的封口、翻到过，别盖掉
+  await write(run);
+});
+// 352 只记封口、翻到过：记在最新那份上，别的格子一个不动（删掉了的批不写回去）
+const mark = (run) => queued(async () => {
+  const now = S.run && S.run.id === run.id ? S.run : await S.st.get('runs', run.id);
+  if (!now) return;
+  const same = (now.rev || 0) === (run.rev || 0);
+  C.keepMarks(now, run);
+  await write(now);
+  if (same) run.rev = now.rev;
+}).catch(() => {});
+async function seal(run) {                      // 352 这批拿出去过一次：算核对完，封口。下回的新照片另起一批
+  if (run.sealed !== 0) return;
+  run.sealed = Date.now();
+  const option = [...$('#vruns').options].find((o) => o.value === run.id);
+  if (option) option.text = runLabel(run);
+  await mark(run);
+}
+// 352 导出前的拦：有红格子照片一次都没翻到过 -> 第一下返回那张的号（不导出），再点一下放行。得是同步的：选文件、复制要算人点的
+function holdBack(run) {
+  const nos = C.unseenRed(run);
+  if (!nos.length || (V.warned && V.warned.id === run.id && nos.every((n) => V.warned.nos.includes(n)))) return null;
+  V.warned = { id: run.id, nos };
+  return { no: nos[0], n: nos.length };
+}
+function heldInViewer(run) {                    // 核对里点的：跳过去，说一声
+  const held = holdBack(run);
+  if (!held) return false;
+  show(held.no);
+  $('#vinfo').textContent = t('view.unseen', { n: held.n });
+  return true;
 }
 function hold(run) {                            // 开干前：核对里开着的就是这批，两边用同一份，改的格子、新认的照片都不丢
   const open = $('#dlg-view').open && V.run && V.run.id === run.id;
@@ -572,7 +609,7 @@ async function latest(run) {                    // 要往一批上写之前：�
   if (S.run && S.run.id === run.id) return S.run;
   return d && (d.rev || 0) > (run.rev || 0) ? d : run;
 }
-const joinGap = () => globalThis.LURUSENG_JOIN_MS ?? C.JOIN_GAP;     // LURUSENG_JOIN_MS：测试用
+const joinOn = () => globalThis.LURUSENG_JOIN !== false;             // LURUSENG_JOIN = false：测试用，一轮一批
 
 // ---------------------------------------------------------------- 点开始干不了：原因摆在开始按钮上面（日志在最下面，手机上看不见）
 const focusKey = () => S.openSettings('#key1');      // 169：钥匙在设置里：打开设置，光标停在钥匙 1
@@ -689,7 +726,7 @@ async function newRun(cat, spec) {
   let id = base;
   for (let i = 2; await S.st.get('runs', id); i++) id = `${base}_${i}`;
   return {
-    id, cat, at: nowIso(), total: 0, width: 2, photos: [], rows: [],
+    id, cat, at: nowIso(), total: 0, width: 2, photos: [], rows: [], sealed: 0, seen: [],
     xlsx: t('file.xlsx', { id, cat: cat === C.BUILTIN ? '' : '_' + cat }), columns: spec ? [...spec.columns] : null,
   };
 }
@@ -818,11 +855,12 @@ async function start(auto = false, woke = false, steal = false) {
     const known = S.learn.paired ? S.learn.list : null;
     await check();
     if (!run) {
-      // 351 一个班一批：同一个类别最近那批进过照片不到 8 小时，就接着放进去，号往下排；不然另起一批
+      // 352 同一个类别最近那批还没拿出去过（没封口），就接着放进去，号往下排；不然另起一批
       const ins = todoQ.map((q) => q.in || Date.now());
       const first = Math.min(...ins), last = Math.max(...ins);
       const shut = (await S.st.get('kv', 'shut')) || {};
-      const into = C.joinRun((await S.st.all('runs')).map(([, r]) => r), cat, last, shut, joinGap());
+      await writing.catch(() => {});             // 刚点的下载：封口记完再判
+      const into = joinOn() ? C.joinRun((await S.st.all('runs')).map(([, r]) => r), cat, shut) : null;
       await check();
       if (into) learnNow();                       // 批不换了，改过的格子照样在放新照片前交一回
       run = into ? hold(into) : await newRun(cat, spec);
@@ -1039,6 +1077,7 @@ async function latestRun() {
 async function downloadXlsx(run) {
   try {
     save(await (run.cat === C.BUILTIN ? B.cleanXlsx(run) : B.xlsx(run)), run.xlsx);   // 刀单下载干净的：只有公司那 13 列
+    await seal(run);
     return true;
   } catch (e) {
     log(t('log.xlsxErr', { e: e.message }));
@@ -1349,13 +1388,18 @@ function runLabel(run) {
   return t('view.run', { when: runWhen(run), n: run.total }) + (run.cat === C.BUILTIN ? '' : ' · ' + run.cat);
 }
 
+// 352 下拉里：还会接着收照片的那批标一下
+const optionLabel = (run, filling) => runLabel(run) + (filling && joinOn() ? t('view.filling') : '');
+
 async function listRuns() {                     // 下拉里：新的在上
   const ids = (await S.st.keys('runs')).sort().reverse();
-  const options = [];
-  for (const rid of ids) {
-    const r = S.run && S.run.id === rid ? S.run : await S.st.get('runs', rid);
-    options.push(new Option(r ? runLabel(r) : rid, rid));
-  }
+  const runs = [];
+  for (const rid of ids) runs.push(S.run && S.run.id === rid ? S.run : await S.st.get('runs', rid));
+  const shut = (await S.st.get('kv', 'shut')) || {};
+  const options = ids.map((rid, i) => {
+    const r = runs[i];
+    return new Option(r ? optionLabel(r, C.joinRun(runs, r.cat, shut) === r) : rid, rid);
+  });
   V.runs = ids;
   $('#vruns').replaceChildren(...options);
 }
@@ -1404,7 +1448,7 @@ function viewerGrew(run) {
   indexRows();
   fillState();
   const option = [...$('#vruns').options].find((o) => o.value === run.id);
-  if (option) option.text = runLabel(run);
+  if (option) option.text = optionLabel(run, run.sealed === 0);
   if (!cur) { if (V.nos.length) show(V.nos[0]); return; }
   if ($('#vinfo').textContent === posText(cur, n)) $('#vinfo').textContent = posText(cur, V.nos.length);
   const now = V.rowsByNo.get(cur) || [];
@@ -1413,6 +1457,12 @@ function viewerGrew(run) {
 
 async function show(no) {
   V.cur = no;
+  // 352 翻到过（看得到认出来的记录才算）记在这批上
+  const run = V.run;
+  if (run.seen && (V.rowsByNo.get(no) || []).some((r) => r.kind === 'rec') && !run.seen.includes(no)) {
+    run.seen.push(no);
+    mark(run);
+  }
   $('#vnum').value = no ?? '';
   const n = V.nos.length;
   $('#vinfo').textContent = no ? posText(no, n) : '';
@@ -1689,6 +1739,7 @@ async function rememberFill(run, name, res, download) {
   const live = await latest(run);                  // 填的工夫里这批可能又进了照片：记在最新那份上
   live.filled = run.filled = { file: name, at: nowIso(), report: res.report, placed: res.placed, download };
   await putRun(live).catch(() => {});
+  await seal(live);                                // 352 写进去了（或者填好下载了）才封口
 }
 
 async function sureToFill(run) {                   // 没核完：提醒一句，照样让填
@@ -1860,20 +1911,25 @@ function setupViewer() {
   };
   $('#vccw').onclick = () => turn(false);
   $('#vcw').onclick = () => turn(true);
-  $('#vxlsx').onclick = () => downloadXlsx(V.run);
+  $('#vxlsx').onclick = () => { if (!heldInViewer(V.run)) downloadXlsx(V.run); };
   $('#vfill').onclick = () => {
+    if (heldInViewer(V.run)) return;
     if (!canWrite()) { $('#cofile').value = ''; $('#cofile').click(); return; }   // 手机这类不能直接改文件的：先选表，填好下载
     fillCompany(V.run);
   };
   $('#cofile').onchange = (e) => { const f = e.target.files[0]; if (f) fillByDownload(V.run, f); };
   $('#vcopy').onclick = async () => {
-    const [text, n] = B.tsv(V.run);
+    const run = V.run;
+    const [text, n] = B.tsv(run);
     if (!n) { $('#vinfo').textContent = t('view.noRecs'); return; }
-    await copyText(text, dlg);
+    if (heldInViewer(run)) return;
+    if (!(await copyText(text, dlg))) { $('#vinfo').textContent = t('view.copyFail'); return; }
+    await seal(run);
     $('#vinfo').textContent = t('view.copied', { n });
   };
   $('#vzip').onclick = async () => {
     const run = V.run;
+    if (heldInViewer(run)) return;
     $('#vinfo').textContent = t('view.zipping');
     try {
       const JSZip = await I.loadScript(JSZIP_LIB, 'JSZip');
@@ -1884,6 +1940,7 @@ function setupViewer() {
       }
       zip.file(run.xlsx, await B.xlsx(run));
       save(await zip.generateAsync({ type: 'blob' }), run.xlsx.replace(/\.xlsx$/, '.zip'));
+      await seal(run);
       $('#vinfo').textContent = t('view.zipped', { n: run.photos.length });
     } catch (e) {
       $('#vinfo').textContent = t('view.zipErr', { e: e.message });
@@ -2052,7 +2109,8 @@ async function relabel() {                       // 换了语言：开着的、�
     if ($('#feedcat').value === C.BUILTIN) $('#feedkb').textContent = C.kbSummary(await kbDb());
   }
   if ($('#dlg-view').open && V.run) {
-    for (const o of $('#vruns').options) { const r = await S.st.get('runs', o.value); if (r) o.text = runLabel(r); }
+    await listRuns();
+    $('#vruns').value = V.run.id;
     fillState();
     if (V.cur) await show(V.cur);
   }
@@ -2095,8 +2153,15 @@ async function boot() {
   if (look && look[1] !== 'a') $('.app').classList.add(`look-${look[1]}`);
   $('#stop').onclick = halt;
   $('#result').onclick = async () => {
-    const run = await latestRun();
+    let run = await latestRun();
     if (!run) { log(t('log.noResult')); return; }
+    run = await latest(run);
+    const held = holdBack(run);                    // 352 还有没翻到的红格子：开核对跳过去，这一下先不下载
+    if (held) {
+      await openViewer(run.id, held.no);
+      $('#vinfo').textContent = t('view.unseen', { n: held.n });
+      return;
+    }
     if (await downloadXlsx(run)) log(t('log.downloaded', { xlsx: run.xlsx, run: runLabel(run) }));
   };
   for (const d of document.querySelectorAll('dialog')) {

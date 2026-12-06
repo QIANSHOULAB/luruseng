@@ -250,7 +250,15 @@ export async function fillBook(bytes, rows, { JSZip, before = null, sure = true 
   const parsed = new Map();                          // 路径 -> 拆开的页：改都改在这上面，最后一起写回去
   const sheetOf = (t) => { if (!parsed.has(t.path)) parsed.set(t.path, parseSheet(t.xml)); return parsed.get(t.path); };
   const dirty = new Set();                           // 改过的页
-  const placed = new Map((before || []).filter((p) => p && Array.isArray(p.cells)).map((p) => [p.no, p]));
+  // 一张照片能认出好几条：按「编号 + 这张的第几条」记。以前记的没有第几条，那时一个号只留最后写的那条
+  const idOf = new Map(), per = new Map();
+  for (const rec of recs) {
+    const k = per.get(rec.no) || 0;
+    idOf.set(rec, `${rec.no}/${k}`);
+    per.set(rec.no, k + 1);
+  }
+  const placed = new Map((before || []).filter((p) => p && Array.isArray(p.cells))
+    .map((p) => [`${p.no}/${p.k ?? Math.max(0, (per.get(p.no) || 1) - 1)}`, p]));
   const report = [], twins = [], updated = [], kept = [];
   let dup = 0, total = 0;
 
@@ -259,7 +267,7 @@ export async function fillBook(bytes, rows, { JSZip, before = null, sure = true 
   // sure === false（手机上是下载一本填好的、让人自己换掉原来那本）：上回填的一行都找不着，多半是没换——当没填过
   const hits = new Map(), claimed = new Set();
   for (const rec of recs) {
-    const p = placed.get(rec.no);
+    const p = placed.get(idOf.get(rec));
     if (!p) continue;
     const target = months.find((s) => s.name === p.sheet);
     let at = null;
@@ -271,22 +279,23 @@ export async function fillBook(bytes, rows, { JSZip, before = null, sure = true 
       }
     }
     if (at) claimed.add(`${target.path}#${at.r}`);
-    hits.set(rec.no, at && { target, at });
+    hits.set(idOf.get(rec), at && { target, at });
   }
-  if (!sure && hits.size && [...hits.values()].every((h) => !h)) { for (const no of hits.keys()) placed.delete(no); hits.clear(); }
+  if (!sure && hits.size && [...hits.values()].every((h) => !h)) { for (const id of hits.keys()) placed.delete(id); hits.clear(); }
   const fresh = [];
   for (const rec of recs) {
-    if (!hits.has(rec.no)) { fresh.push(rec); continue; }
-    const hit = hits.get(rec.no);
-    if (!hit) { kept.push(rec.no); continue; }
+    const id = idOf.get(rec), k = +id.split('/')[1];
+    if (!hits.has(id)) { fresh.push(rec); continue; }
+    const hit = hits.get(id);
+    if (!hit) { if (!kept.includes(rec.no)) kept.push(rec.no); continue; }
     const { target, at } = hit;
-    const p = placed.get(rec.no);
+    const p = placed.get(id);
     const sheet = sheetOf(target);
     const cells = writeRow(sheet, at.r, rec.values, target.look, at);
     if (sameCells(cells, p.cells)) { sheet.rows.set(at.r, at); continue; }   // 没改过：那一行原样留着
     dirty.add(target.path);
     updated.push({ no: rec.no, sheet: target.name, r: at.r });
-    placed.set(rec.no, { no: rec.no, sheet: target.name, cells });
+    placed.set(id, { no: rec.no, k, sheet: target.name, cells });
   }
 
   // 没填过的：照日期进哪个月；日期认不成的跟着这批大多数的月份走
@@ -332,7 +341,7 @@ export async function fillBook(bytes, rows, { JSZip, before = null, sure = true 
       const k = rowKey(rec.values);
       if (look.keys.has(k)) { dup++; continue; }      // 公司表里本来就有（别处填过、人手敲过）：不重复填
       if (seen.has(k)) twins.push([seen.get(k), rec.no]); else seen.set(k, rec.no);
-      placed.set(rec.no, { no: rec.no, sheet: target.name, cells: writeRow(sheet, r, rec.values, look, template) });
+      placed.set(idOf.get(rec), { no: rec.no, k: +idOf.get(rec).split('/')[1], sheet: target.name, cells: writeRow(sheet, r, rec.values, look, template) });
       r++; n++;
     }
     if (n) {
@@ -343,7 +352,7 @@ export async function fillBook(bytes, rows, { JSZip, before = null, sure = true 
       report.push({ sheet: target.name, from, to: from - 1, n: 0, created });
     }
   }
-  const out = { report, dup, total, twins, updated, kept, placed: [...placed.values()].sort((a, b) => a.no - b.no) };
+  const out = { report, dup, total, twins, updated, kept, placed: [...placed.values()].sort((a, b) => a.no - b.no || (a.k || 0) - (b.k || 0)) };
   if (!total && !updated.length && !report.some((x) => x.created)) return { bytes: null, ...out };
   for (const path of dirty) {
     const t = months.find((s) => s.path === path);

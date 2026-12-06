@@ -1,4 +1,4 @@
-// 351 一个班一批：分批、编号、接着干、翻页（core.js 里那几个函数，app.js 照这个顺序叫它们）
+// 351 接着放进同一批 · 352 核对完才算一批：分批、封口、编号、接着干、翻页（core.js 里那几个函数，app.js 照这个顺序叫它们）
 import './zh.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -9,11 +9,11 @@ const range = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
 let made = 0;
 
 // 开一轮：跟 app.js 的 start 一个顺序（找接着放的那批 → 编号 → 记 work → 拿掉旧红行 → 长张数）
-function round(runs, arrived, hashes, { cat = C.BUILTIN, shut = {}, gap } = {}) {
-  let run = C.joinRun(runs, cat, arrived, shut, gap);
+function round(runs, arrived, hashes, { cat = C.BUILTIN, shut = {} } = {}) {
+  let run = C.joinRun(runs, cat, shut);
   if (!run) {
     made++;
-    run = { id: `r${String(made).padStart(3, '0')}`, cat, at: new Date(arrived).toISOString().slice(0, 19), total: 0, width: 2, photos: [], rows: [] };
+    run = { id: `r${String(made).padStart(3, '0')}`, cat, at: new Date(arrived).toISOString().slice(0, 19), total: 0, width: 2, photos: [], rows: [], sealed: 0, seen: [] };
     runs.push(run);
   }
   const numbered = C.numberRound(run, hashes.map((hash) => ({ hash })));
@@ -27,23 +27,59 @@ function done(run, nos) {
 }
 const names = (p, n) => range(1, n).map((i) => `${p}${i}`);
 
-test('一个班一批：09:06、干着的时候又来、11:30 接成 12 张，第二天 08:30 另起', () => {
+test('09:06 来 4 张、干着的时候又来 4 张、11:30 又 4 张：一批 12 张', () => {
   const runs = [];
-  for (const [day, hhmm, p] of [[6, '09:06', 'a'], [6, '09:07', 'b'], [6, '11:30', 'c'], [7, '08:30', 'd']]) {
-    const r = round(runs, at(day, hhmm), names(p, 4));
+  for (const [hhmm, p] of [['09:06', 'a'], ['09:07', 'b'], ['11:30', 'c']]) {
+    const r = round(runs, at(6, hhmm), names(p, 4));
     done(r.run, r.nos);
   }
-  assert.equal(runs.length, 2);
+  assert.equal(runs.length, 1);
   assert.deepEqual(C.runNos(runs[0]), range(1, 12));
   assert.deepEqual([runs[0].total, runs[0].width, runs[0].firstIn, runs[0].lastIn], [12, 2, at(6, '09:06'), at(6, '11:30')]);
-  assert.deepEqual(C.runNos(runs[1]), range(1, 4));
 });
 
-test('隔了不到 8 小时接着放，到了 8 小时另起', () => {
+test('拿出去以后再来：另起一批，号从 1 起', () => {
   const runs = [];
-  done(...(({ run, nos }) => [run, nos])(round(runs, at(6, '09:00'), ['a'])));
-  assert.ok(C.joinRun(runs, C.BUILTIN, at(6, '16:59')));
-  assert.equal(C.joinRun(runs, C.BUILTIN, at(6, '17:00')), null);
+  const a = round(runs, at(6, '09:06'), names('a', 4));
+  done(a.run, a.nos);
+  a.run.sealed = at(6, '09:30');
+  const b = round(runs, at(6, '09:40'), names('b', 4));
+  assert.notEqual(b.run, a.run);
+  assert.deepEqual(b.nos, range(1, 4));
+});
+
+test('没封口：隔 20 小时、隔两天照样接着放', () => {
+  const runs = [];
+  const a = round(runs, at(6, '09:00'), ['a']);
+  done(a.run, a.nos);
+  const b = round(runs, at(7, '05:00'), ['b']);
+  done(b.run, b.nos);
+  const c = round(runs, at(9, '05:00'), ['c']);
+  assert.deepEqual([b.run, c.run, c.nos], [a.run, a.run, [3]]);
+});
+
+test('这版以前开的批：一律当封了', () => {
+  const run = { id: '20261206_090600', cat: C.BUILTIN, at: '2026-12-06T01:06:00', rows: [], photos: [1] };
+  assert.equal(C.sealed(run), true);
+  assert.equal(C.joinRun([run], C.BUILTIN), null);
+  assert.equal(C.joinRun([{ ...run, sealed: 0 }], C.BUILTIN).id, run.id);
+});
+
+test('封口和翻到过：手上那份旧的存回去盖不掉', () => {
+  const working = { sealed: 0, seen: [1] };
+  C.keepMarks(working, { sealed: 123, seen: [2] });
+  assert.deepEqual(working, { sealed: 123, seen: [1, 2] });
+  C.keepMarks(working, { sealed: 0 });
+  assert.equal(working.sealed, 123);
+  assert.equal(C.keepMarks({}, { sealed: 5 }).sealed, undefined);       // 老批本来就算封了
+});
+
+test('导出前的拦：只数带红格子、没翻到过的号', () => {
+  const rec = (no, red) => ({ no, kind: 'rec', red });
+  const run = { sealed: 0, seen: [1], rows: [rec(1, ['mo']), rec(2, []), rec(3, ['mo']), rec(3, ['date']), { no: 4, kind: 'blank', fill: 'red' }] };
+  assert.deepEqual(C.unseenRed(run), [3]);
+  assert.deepEqual(C.unseenRed({ ...run, seen: [1, 3] }), []);
+  assert.deepEqual(C.unseenRed({ rows: run.rows }), []);                 // 老批没记过翻到哪：不拦
 });
 
 test('换类别另起一批；换回来还接着原来那批', () => {
@@ -62,7 +98,9 @@ test('删掉最近那批以后另起一批，不往更早的批里倒着放', ()
   const runs = [];
   const old = round(runs, at(6, '08:00'), ['a']);              // 更早的一批（老版本切出来的）
   done(old.run, old.nos);
-  const last = round(runs, at(6, '09:00'), ['b'], { gap: 0 });
+  old.run.sealed = 1;
+  const last = round(runs, at(6, '09:00'), ['b']);
+  old.run.sealed = 0;
   done(last.run, last.nos);
   const shut = { [C.BUILTIN]: C.lastIn(last.run) };            // app.js 删一批时记这个
   runs.splice(runs.indexOf(last.run), 1);
@@ -70,16 +108,8 @@ test('删掉最近那批以后另起一批，不往更早的批里倒着放', ()
   assert.notEqual(next.run, old.run);
   assert.deepEqual(next.nos, [1]);
   done(next.run, next.nos);
-  assert.equal(C.joinRun(runs, C.BUILTIN, at(6, '09:40'), shut), next.run);   // 删完另起的那批照常接着放
-  assert.equal(C.joinRun([old.run], C.BUILTIN, at(6, '09:30'), { [C.BUILTIN]: C.lastIn(old.run) - 1 }), old.run);
-});
-
-test('老批没记最后进照片的时刻：按开批时间算', () => {
-  const run = { id: '20261206_090600', cat: C.BUILTIN, at: '2026-12-06T01:06:00', rows: [], photos: [1, 2, 3, 4] };
-  const start = Date.parse('2026-12-06T01:06:00Z');
-  assert.equal(C.lastIn(run), start);
-  assert.equal(C.joinRun([run], C.BUILTIN, start + 3600_000), run);
-  assert.equal(C.joinRun([run], C.BUILTIN, start + C.JOIN_GAP), null);
+  assert.equal(C.joinRun(runs, C.BUILTIN, shut), next.run);   // 删完另起的那批照常接着放
+  assert.equal(C.joinRun([old.run], C.BUILTIN, { [C.BUILTIN]: C.lastIn(old.run) - 1 }), old.run);
 });
 
 test('接着放的那一轮干到一半被关：重开以后编号连着、不撞', () => {
