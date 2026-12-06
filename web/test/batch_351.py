@@ -3,11 +3,13 @@
 跑：python web/test/batch_351.py [截图放哪]
 要：playwright（chromium）、Pillow、cryptography；本机只装了 Edge 就设 E2E_CHANNEL=msedge
 """
+import io
 import os
 import re
 import sys
 import tempfile
 import time
+import zipfile
 
 from playwright.sync_api import sync_playwright
 
@@ -33,6 +35,24 @@ REDDEN = '''async ([id, no]) => { const S = await import('./store.js'); const st
     for (const x of r.rows) x.red = x.no === no ? ['mo'] : []; r.rev = (r.rev || 0) + 1; await st.put('runs', id, r); }'''
 IDLE = '() => !document.querySelector("#start").disabled'
 HOUR = 3_600_000
+
+
+def company_book():                            # 一本最小的公司表：一页 OCT，两行表头
+    head = ['DATE', 'MACHINE', 'PART NUMBER', 'MO', 'OPR NO.', 'T NO.', 'DESCRIPTION', 'BTMP', 'TOTAL SCREENED', 'PASSED', 'FAILED', 'SHIFT', 'SETTER']
+    cells = ''.join(f'<c r="{chr(65 + i)}1" t="inlineStr"><is><t>{h}</t></is></c>' for i, h in enumerate(head))
+    main_ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+    rel_ns = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+    parts = {
+        '[Content_Types].xml': '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>',
+        'xl/workbook.xml': f'<workbook xmlns="{main_ns}" xmlns:r="{rel_ns}"><sheets><sheet name="OCT" sheetId="1" r:id="rId1"/></sheets></workbook>',
+        'xl/_rels/workbook.xml.rels': f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{rel_ns}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
+        'xl/worksheets/sheet1.xml': f'<worksheet xmlns="{main_ns}"><sheetData><row r="1">{cells}</row></sheetData></worksheet>',
+    }
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, 'w') as z:
+        for name, text in parts.items():
+            z.writestr(name, text)
+    return out.getvalue()
 
 
 def main():
@@ -237,6 +257,29 @@ def main():
             p.wait_for_timeout(500)
             p.click(button)
             until(button, lambda r: r[1]['sealed'])
+        # 复制失败、填表失败：不封口
+        p.evaluate(UNSEAL, last)
+        close_viewer()
+        p.click('#check')
+        p.wait_for_selector('#vpanel dd.edit')
+        p.select_option('#vruns', last)
+        p.wait_for_timeout(500)
+        p.evaluate('() => { navigator.clipboard.writeText = () => Promise.reject(new Error("no")); document.execCommand = () => false; }')
+        p.click('#vcopy')
+        info('一行没复制')
+
+        def fill(data):                          # 手机那条路：选表、填好下载（有红格子会先问一声）
+            p.set_input_files('#cofile', files=[{'name': 'company.xlsx', 'mimeType': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'buffer': data}])
+            p.wait_for_timeout(500)
+            if p.is_visible('#askok'):
+                p.click('#askok')
+
+        fill(b'not a workbook')
+        info('填不进去')
+        assert p.evaluate(RUNS)[1]['sealed'] == 0, p.evaluate(RUNS)
+        with p.expect_download():
+            fill(company_book())
+        until('填表封口', lambda r: r[1]['sealed'])
         # 主窗口下载结果也封口
         close_viewer()
         p.evaluate(UNSEAL, last)
