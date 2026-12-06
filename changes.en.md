@@ -2,6 +2,10 @@
 
 When there's a new version, the app shows you the sections newer than the one you have.
 
+## 1.13.12
+- Web: one shift, one batch. Shoot as you go and every photo lands in the same batch, numbers still counting up. It takes 8 quiet hours (or a new category) to start another. The menu shows when it ran and how many.
+- In Review, Next on the last photo rolls into the following batch, and Prev on the first one goes back.
+
 ## 1.13.11
 - Web: photos shot upside down or sideways now come out upright in review, in the numbered photos and in downloads, even while Claude is out and the Butler and Google cover.
 - When Google read it, the reads disagree, or nobody said where the title is, the monk looks for itself in all four directions on your phone and puts the side with TOOL REQUEST FORM on top. No brain needed, works offline. First time downloads about 22 MB (skip it if you've used Dubiao or Qianye). Wrong turn? ↺ ↻ still work, and the original photo is never touched.

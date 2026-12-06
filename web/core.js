@@ -6,7 +6,7 @@ import './strings.js';
 const t = (k, v) => globalThis.LURU_I18N.t(k, v);
 const list = (a) => globalThis.LURU_I18N.list(a);
 
-export const VERSION = '1.13.11';
+export const VERSION = '1.13.12';
 export const MANUAL_STOP = '手动停止';      // 点了「停止」（只当记号比，给人看的字在 strings.js）
 export const API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 export const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
@@ -1139,9 +1139,10 @@ export function assessRecord(rec, { snapshot = null, names = [], today = new Dat
 // 一批里的单子互相看一眼（Song 2026-11-01），原地改 rows（人动过的那条不碰）：
 // 机台公司没有、又没法按长相猜准的：这批同一个 MO（其次同一个零件）的单子写的是哪台，就是哪台；
 // 日期认不成的：列出这批别的单子写的日期；工号名单上没有的：同一个 MO、其次同一个零件的单子是谁，排在候选最前面
-export function settle(rows) {
+export function settle(rows, only = null) {   // only：只改这几个号的（351：接着放进老批时，以前认好的不动，只拿来参考）
   const recs = rows.filter((r) => r && r.kind === 'rec' && r.values);
-  if (!recs.some((r) => r.ctx && Object.keys(r.ctx).length && !(r.human || []).length)) return rows;
+  const mine = (r) => (!only || only.has(r.no)) && r.ctx && Object.keys(r.ctx).length && !(r.human || []).length;
+  if (!recs.some(mine)) return rows;
   const moOf = (r) => String(r.values.mo ?? '').trim();
   const has = (arr, f) => (arr || []).includes(f);
   const top = (m) => {
@@ -1169,7 +1170,7 @@ export function settle(rows) {
   const dateCands = [...dates.values()].sort((a, b) => b[0] - a[0]).slice(0, 3).map(([, d]) => showValue(d));
   for (const r of recs) {
     const ctx = r.ctx || {};
-    if (!Object.keys(ctx).length || (r.human || []).length) continue;
+    if (!mine(r)) continue;
     let notes = String(r.notes || '').split('；').filter(Boolean);
     const put = (prefix, piece) => { notes = notes.filter((n) => !n.startsWith(prefix)); notes.push(piece); };
     r.alts = r.alts || {};
@@ -1812,6 +1813,68 @@ export function tally(rows) {
   }
   for (const no of bad) ok.delete(no);
   return { ok: ok.size, failed: bad.size, records };
+}
+
+// ---------------------------------------------------------------- 351 一个班一批
+export const JOIN_GAP = 8 * 3600_000;   // 隔了这么久没新照片，才另起一批
+
+// 这批最后一张照片是什么时候进来的（毫秒）。老批没记：按开批的时间（run.at 是世界时）
+export function lastIn(run) { return Number(run.lastIn) || Date.parse(`${run.at}Z`) || 0; }
+
+// 新照片（arrived：进来的时刻）接着放进哪批：同一个类别里最后进过照片的那批，隔了不到 gap 就是它，否则 null（另起一批）
+// shut：{类别: 毫秒} 删掉的批最后进照片的时刻——最近那批删了就另起，不往更早的批里倒着放
+export function joinRun(runs, cat, arrived, shut = {}, gap = JOIN_GAP) {
+  let best = null;
+  for (const r of runs) {
+    if (!r || r.cat !== cat) continue;
+    if (!best || lastIn(r) > lastIn(best) || (lastIn(r) === lastIn(best) && r.id > best.id)) best = r;
+  }
+  if (!best || !(gap > 0) || lastIn(best) <= (shut[cat] || 0) || arrived - lastIn(best) >= gap) return null;
+  return best;
+}
+
+// 这批里有哪些号（认出来的、记了空行的、存了编号照片的），从小到大
+export function runNos(run) { return [...new Set([...run.photos, ...run.rows.map((r) => r.no)])].sort((a, b) => a - b); }
+export function maxNo(run) { return runNos(run).pop() || 0; }
+
+// 这一轮照片编号：以前认失败、没干完的（空行上记着照片指纹）用回原来的号，新的接在这批最大的号后面，
+// 照传进来的顺序（拍摄时间）-> [{no, q, again}]，按号排
+export function numberRound(run, todo) {
+  const old = new Map();
+  for (const r of run.rows) if (r.kind === 'blank' && (r.retry || r.left) && r.hash) old.set(r.hash, r.no);
+  let next = maxNo(run);
+  return todo.map((q) => {
+    const no = old.get(q.hash);
+    if (!no) return { no: ++next, q };
+    old.delete(q.hash);
+    return { no, q, again: true };
+  }).sort((a, b) => a.no - b.no);
+}
+
+// 用回原号重认的：那个号上以前留的灰行、红行拿掉。这一轮自己记的（round 一样）不动
+export function dropStale(rows, items, round) {
+  const again = new Set(items.filter((x) => x.again).map((x) => x.no));
+  return rows.filter((r) => !(again.has(r.no) && r.kind === 'blank' && (r.retry || r.left) && r.round !== round));
+}
+
+// 接着放进来（或者接着干）：张数、编号位数、头一张和最后一张照片进来的时刻跟着长
+export function growRun(run, nos, first = 0, last = 0) {
+  if (!run.firstIn && first && !run.rows.length && !run.photos.length) run.firstIn = first;
+  run.total = Math.max(maxNo(run), ...nos);
+  run.width = Math.max(2, String(run.total).length, run.width || 0);
+  if (last > (Number(run.lastIn) || 0)) run.lastIn = last;
+  return run;
+}
+
+// 核对里翻过了这批的头尾：batches 按时间从老到新 [{id, nos}] -> 下一站 {id, no}；两头到底了 null
+export function nextBatch(batches, id, d) {
+  const at = batches.findIndex((b) => b.id === id);
+  if (at < 0) return null;
+  for (let i = at + d; i >= 0 && i < batches.length; i += d) {
+    const { nos } = batches[i];
+    if (nos.length) return { id: batches[i].id, no: d > 0 ? nos[0] : nos[nos.length - 1] };
+  }
+  return null;
 }
 
 // 上回干到一半被关掉的那批：items = [{no, qid, …}]（开工时编的号），rows = 表里已经有的，have(qid) = 照片还在不在

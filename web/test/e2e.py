@@ -263,7 +263,8 @@ def main():
         browser = pw.chromium.launch()
         # 界面默认英文；这份测试对着中文的字写：每个浏览器环境一开就把语言拨成中文（英文那套在 web/test/bilingual.cjs）
         # 155：「一张拍四份」默认开着；这份测试拿纯色图当单子，没点过开关时拨成关（默认开着那套在 start_why.py）
-        pin = f"window.LURUSENG_QUAD = false; try {{ localStorage.setItem('luruseng.lang', '{E2E_LANG}') }} catch (e) {{}}"
+        # 351：这份测试一轮当一批（「一个班一批」那套在 web/test/batch_351.py）
+        pin = f"window.LURUSENG_QUAD = false; window.LURUSENG_JOIN_MS = 0; try {{ localStorage.setItem('luruseng.lang', '{E2E_LANG}') }} catch (e) {{}}"
         _new_context, _persistent = browser.new_context, pw.chromium.launch_persistent_context
 
         def new_context(**kw):
@@ -1649,6 +1650,8 @@ if __name__ == '__main__':
             subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'blank_163.py'), SHOTS], check=True)
             # 184：越用越准——配了大管家才有开关、改过的格子打包交、提醒进请求、「不用标红」
             subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'learn_184.py'), SHOTS], check=True)
+            # 351：一个班一批——接着放、核对开着又进照片、跨批翻页、删了另起、关掉重开
+            subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'batch_351.py'), SHOTS], check=True)
         main()
     except BaseException:                    # CI 上不登录看不到日志：挂了写一条注解，运行页上直接看得见
         if os.environ.get('GITHUB_ACTIONS'):

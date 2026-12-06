@@ -460,6 +460,8 @@
     'log.stolen': ['⚠ 另一个窗口把活抢过去了：这边停手', '⚠ Another tab took over. This one stops here.'],
     'log.nothingNew': ['列表里没有新照片，收工。','Nothing new in the list. Done.'],
     'log.start': ['▶ 开工（录入僧网页版 v{v}）：{n} 张，按拍摄顺序编号 1–{n}，每批 {batch} 张，模型 {model}{twice}{what}', '▶ Starting (Luru Web v{v}): {n} photos, numbered 1–{n} by time taken, {batch} at a time, model {model}{twice}{what}'],
+    'log.join': ['▶ 接着往 {when} 这批里塞（录入僧网页版 v{v}）：{n} 张，编号 {nos}，每批 {batch} 张，模型 {model}{twice}{what}',
+      '▶ Adding to the {when} batch (Luru Web v{v}): {n} more, numbered {nos}, {batch} at a time, model {model}{twice}{what}'],
     'log.twice': ['，每张认两遍对答案', ', each read twice and cross-checked'],
     'log.resume': ['▶ {why}：还剩 {n} 张，接着写进 {xlsx}，编号不变（模型 {model}{what}）', '▶ {why}: {n} left, still writing to {xlsx} with the same numbers (model {model}{what})'],
     'log.resumeWoke': ['上回干到一半页面被关了，老衲诈尸接着干', 'The page closed mid-batch last time, resuming'],

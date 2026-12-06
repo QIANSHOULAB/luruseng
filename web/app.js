@@ -290,7 +290,7 @@ function stash(q) {                           // -> Promise：存好了（存不
       const f = q.file, buf = await f.arrayBuffer();
       if (!q.hash) q.hash = await I.sha256(buf);           // 顺手算好指纹，开工查重不用再读一遍
       await S.st.put('photos', PEND + q.id, { blob: new Blob([buf], { type: f.type }), name: f.name, type: f.type,
-        lastModified: f.lastModified, hash: q.hash, added: Date.now(), redo: q.redo });
+        lastModified: f.lastModified, hash: q.hash, added: Date.now(), in: q.in, redo: q.redo });
     } catch (e) {
       if (!P.warned) { P.warned = true; log(t('log.notStashed', { e: e.message })); }
     } finally {
@@ -321,7 +321,7 @@ async function restore() {                     // 上回选了还没干完的照
       if (S.seen.has(v.orig)) continue;                     // 这个窗口已经在切了（抢过来时会再拿一遍）
       const file = new File([v.blob], v.name || 'photo.jpg', { type: v.type || v.blob.type || '', lastModified: v.lastModified || 0 });
       S.seen.add(v.orig);
-      S.quad.add(file, { id: v.orig, phone: v.phone });
+      S.quad.add(file, { id: v.orig, phone: v.phone, in: v.in || v.added });
       continue;
     }
     if (S.seen.has(id)) continue;
@@ -334,7 +334,7 @@ async function restore() {                     // 上回选了还没干完的照
     }
     const file = new File([v.blob], v.name || 'photo.jpg', { type: v.type || v.blob.type || '', lastModified: v.lastModified || 0 });
     S.seen.add(id);
-    S.queue.push({ file, id, hash: v.hash, old: true, redo: v.redo });
+    S.queue.push({ file, id, hash: v.hash, old: true, redo: v.redo, in: v.in || v.added });
     back++;
   }
   return back;
@@ -387,6 +387,7 @@ async function clearList() {                   // 清空：照片不要了，上
     await S.st.del('kv', 'work').catch(() => {});
     const r = w.run ? await S.st.get('runs', w.run).catch(() => null) : null;
     if (r && !r.rows.length) await S.st.del('runs', r.id).catch(() => {});
+    else if (r && r.total > C.maxNo(r)) { r.total = C.maxNo(r); await putRun(r).catch(() => {}); }     // 351：没认的那几张不算进张数
   } finally { release(); }
 }
 
@@ -394,6 +395,7 @@ async function clearList() {                   // 清空：照片不要了，上
 const idOf = (f) => `${f.name}|${f.size}|${f.lastModified}`;
 function addFiles(files) {
   if ([...files].some((f) => f && f.size && I.isImage(f))) newRound();
+  const now = Date.now();                       // 351：照片进来的时刻，按它分批
   let added = 0, sheets = 0, other = 0, cut = 0;
   for (const f of files) {
     if (!f || !f.size) continue;
@@ -401,8 +403,8 @@ function addFiles(files) {
     const id = idOf(f);
     if (S.seen.has(id)) continue;
     S.seen.add(id);
-    if ($('#quad').checked) { S.quad.add(f, { id }); cut++; continue; }     // 一张拍四份：切好了才进列表
-    const q = { file: f, id };
+    if ($('#quad').checked) { S.quad.add(f, { id, in: now }); cut++; continue; }     // 一张拍四份：切好了才进列表
+    const q = { file: f, id, in: now };
     S.queue.push(q);
     stash(q);                                  // 先存一份：开工后页面被手机杀了，重新打开不用重选
     added++;
@@ -423,7 +425,7 @@ function keep(sheet) {
   if (!canStash()) return Promise.resolve();
   return later(async () => {
     const f = sheet.file;
-    await S.st.put('photos', ORIG + sheet.id, { quad: true, orig: sheet.id, phone: sheet.phone, blob: new Blob([await f.arrayBuffer()], { type: f.type }),
+    await S.st.put('photos', ORIG + sheet.id, { quad: true, orig: sheet.id, phone: sheet.phone, in: sheet.in, blob: new Blob([await f.arrayBuffer()], { type: f.type }),
       name: f.name, type: f.type, lastModified: f.lastModified, added: Date.now() });
   }).catch((e) => log(t('log.notStashed', { e: e.message })));
 }
@@ -434,7 +436,7 @@ function enqueue(files, sheet, at) {           // 切出来的进列表 -> 列�
     const id = idOf(file);
     if (S.seen.has(id) && id !== sheet.id) continue;
     S.seen.add(id);
-    const q = { file, id, sheet, phone: sheet.phone, hold: sheet.holding || sheet.busy > 0 };
+    const q = { file, id, sheet, phone: sheet.phone, in: sheet.in, hold: sheet.holding || sheet.busy > 0 };
     items.push(q);
     stash(q);
   }
@@ -552,6 +554,26 @@ function runId(d = new Date()) {
   return `${d.getFullYear()}${two(d.getMonth() + 1)}${two(d.getDate())}_${two(d.getHours())}${two(d.getMinutes())}${two(d.getSeconds())}`;
 }
 
+// ---------------------------------------------------------------- 351 一批会接着放照片：谁写谁记一笔，两边拿同一份
+async function putRun(run) {                    // rev：这批改过几回。核对里手上那份旧了，看它就知道
+  run.rev = (run.rev || 0) + 1;
+  await S.st.put('runs', run.id, run);
+}
+function hold(run) {                            // 开干前：核对里开着的就是这批，两边用同一份，改的格子、新认的照片都不丢
+  const open = $('#dlg-view').open && V.run && V.run.id === run.id;
+  if (open && (V.run.rev || 0) >= (run.rev || 0)) run = V.run;
+  S.run = run;
+  if (open && V.run !== run) { V.run = run; indexRows(); }
+  return run;
+}
+async function latest(run) {                    // 要往一批上写之前：干活的那份、别处（另一个窗口）改过的那份，别拿旧的盖回去
+  if (S.run && S.run.id === run.id) return S.run;
+  const d = await S.st.get('runs', run.id).catch(() => null);
+  if (S.run && S.run.id === run.id) return S.run;
+  return d && (d.rev || 0) > (run.rev || 0) ? d : run;
+}
+const joinGap = () => globalThis.LURUSENG_JOIN_MS ?? C.JOIN_GAP;     // LURUSENG_JOIN_MS：测试用
+
 // ---------------------------------------------------------------- 点开始干不了：原因摆在开始按钮上面（日志在最下面，手机上看不见）
 const focusKey = () => S.openSettings('#key1');      // 169：钥匙在设置里：打开设置，光标停在钥匙 1
 const hasKey = () => !!($('#key1').value.trim() || $('#key2').value.trim());
@@ -592,7 +614,7 @@ function redoDone(list) {                      // 「再认一遍」：刚才查
   for (const old of list) {
     const there = S.queue.find((q) => q.id === old.id);
     if (there) { there.redo = true; stash(there); continue; }
-    const q = { file: old.file, id: old.id, hash: old.hash, shot: old.shot, redo: true };
+    const q = { file: old.file, id: old.id, hash: old.hash, shot: old.shot, redo: true, in: Date.now() };
     S.seen.add(q.id);
     S.queue.push(q);
     stash(q);
@@ -662,18 +684,20 @@ async function rules(cat) {                    // 拿数据库当准绳
   return { spec, snapshot, names, hints, what };
 }
 
-async function newRun(cat, total, spec) {
+async function newRun(cat, spec) {
   const base = runId();                          // 同一秒干两批（照片少、网快）：别把上一批盖掉
   let id = base;
   for (let i = 2; await S.st.get('runs', id); i++) id = `${base}_${i}`;
   return {
-    id, cat, at: nowIso(), total, width: Math.max(2, String(total).length), photos: [], rows: [],
+    id, cat, at: nowIso(), total: 0, width: 2, photos: [], rows: [],
     xlsx: t('file.xlsx', { id, cat: cat === C.BUILTIN ? '' : '_' + cat }), columns: spec ? [...spec.columns] : null,
   };
 }
 
 // 上回干到一半被关掉的那批：认完的收个尾，没了的记一笔，剩下的接着干（编号不变）
 async function reopen(run, work) {
+  run.rows = C.dropStale(run.rows, work.items, work.round);           // 351：用回原号重认的，以前的红行先拿掉
+  C.growRun(run, work.items.map((x) => x.no), work.first, work.last);
   const byId = new Map(S.queue.map((q) => [q.id, q]));
   const plan = C.resumePlan(work.items, run.rows, (qid) => byId.has(qid));
   const todo = new Set(plan.todo.map((x) => x.no));
@@ -686,7 +710,7 @@ async function reopen(run, work) {
   }
   for (const x of plan.lost) {
     failOne('lost', { no: x.no });
-    C.placeRows(run.rows, [{ no: x.no, kind: 'blank', fill: 'grey', left: true,
+    C.placeRows(run.rows, [{ no: x.no, kind: 'blank', fill: 'grey', left: true, hash: x.hash, round: work.round,
       note: `未完成：页面被关的时候这张照片没存住，重新选 ${x.name} 再干` }]);
   }
   return { items: plan.todo.map((x) => { const q = byId.get(x.qid); return { no: x.no, file: q.file, q }; }), lost: plan.lost.length };
@@ -761,15 +785,16 @@ async function start(auto = false, woke = false, steal = false) {
     await check();
 
     const model = C.modelName($('#model').value);
-    let run, items, todoQ = null, gonePhotos = 0;
+    let run, items, todoQ = null, gonePhotos = 0, mine_ = null;      // mine_：这一轮编的号
     if (prev) {
-      run = prev;
+      run = hold(prev);
       if (!woke) {                               // 手动点的开始：上回那批干完，接着干列表里别的照片
         const inRun = new Set(work.items.map((x) => x.qid));
         extra = new Set(ready().filter((q) => !inRun.has(q.id)));
       }
       ({ items, lost: gonePhotos } = await reopen(run, work));
-      const was = C.tally(run.rows);                     // 接着干的：之前认完的也算进「认完」
+      mine_ = new Set(work.items.map((x) => x.no));
+      const was = C.tally(run.rows.filter((r) => mine_.has(r.no)));     // 接着干的：这一轮之前认完的也算进「认完」
       BD.ok = Math.max(BD.ok, was.ok);
       BD.recs = Math.max(BD.recs, was.records);
     } else {
@@ -793,23 +818,40 @@ async function start(auto = false, woke = false, steal = false) {
     const known = S.learn.paired ? S.learn.list : null;
     await check();
     if (!run) {
-      run = await newRun(cat, todoQ.length, spec);
+      // 351 一个班一批：同一个类别最近那批进过照片不到 8 小时，就接着放进去，号往下排；不然另起一批
+      const ins = todoQ.map((q) => q.in || Date.now());
+      const first = Math.min(...ins), last = Math.max(...ins);
+      const shut = (await S.st.get('kv', 'shut')) || {};
+      const into = C.joinRun((await S.st.all('runs')).map(([, r]) => r), cat, last, shut, joinGap());
+      await check();
+      if (into) learnNow();                       // 批不换了，改过的格子照样在放新照片前交一回
+      run = into ? hold(into) : await newRun(cat, spec);
+      if (into && spec) for (const c of spec.columns) if (!run.columns.includes(c)) run.columns.push(c);
       if (S.learn.paired) run.learnVer = S.learn.ver();
-      items = todoQ.map((q, i) => ({ no: i + 1, file: q.file, q }));
-      Object.assign(work, { run: run.id, items: items.map((it) => ({ no: it.no, qid: it.q.id, hash: it.q.hash, name: it.file.name })) });
+      const numbered = C.numberRound(run, todoQ);
+      items = numbered.map(({ no, q }) => ({ no, file: q.file, q }));
+      mine_ = new Set(items.map((it) => it.no));
+      Object.assign(work, { run: run.id, round: Date.now(), first, last,
+        items: numbered.map(({ no, q, again }) => ({ no, qid: q.id, hash: q.hash, name: q.file.name, again })) });
       delete work.want;                          // 编好号了：往后靠 items 认照片
-      await S.st.put('kv', 'work', work).catch(() => {});
-      log(t('log.start', { v: C.VERSION, n: run.total, batch: C.BATCH, model, twice: C.READS >= 2 ? t('log.twice') : '', what }));
+      await S.st.put('kv', 'work', work).catch(() => {});     // 先记这一笔、再改那批：中间被关了，重开照这些号接着干
+      run.rows = C.dropStale(run.rows, work.items, work.round);
+      C.growRun(run, [...mine_], first, last);
+      const said = { v: C.VERSION, n: items.length, batch: C.BATCH, model, twice: C.READS >= 2 ? t('log.twice') : '', what };
+      if (into) {
+        const nos = [...mine_];
+        log(t('log.join', { ...said, when: runWhen(run), nos: nos.length > 1 ? `${nos[0]}–${nos[nos.length - 1]}` : nos[0] }));
+      } else log(t('log.start', said));
     } else if (items.length) {
       log(t('log.resume', { why: t(woke ? 'log.resumeWoke' : 'log.resumePrev'), n: items.length, xlsx: run.xlsx, model, what }));
     }
-    const { id, total, width } = run;
+    const { id, width } = run;
     S.run = run;
     BD.run = id;
     let saveErr = '';
     const saveRun = async () => {                     // 存这批的表：认完一张存一回
       if (!(await still())) return false;
-      try { await S.st.put('runs', id, run); saveErr = ''; return true; } catch (e) {
+      try { await putRun(run); saveErr = ''; viewerGrew(run); return true; } catch (e) {
         if (saveErr !== e.message) { saveErr = e.message; log(t('log.cantSave', { e: e.message })); }
         return false;
       }
@@ -818,7 +860,7 @@ async function start(auto = false, woke = false, steal = false) {
     for (const it of items) if (it.q) it.q.taken = true;     // 这几张开认了：十字拖不动了
     S.quad.render();
 
-    const base = total - items.length;             // 接着干的：之前已经干完（或者记过）几张
+    const size = mine_.size, base = size - items.length;     // 这一轮几张；接着干的：之前已经干完（或者记过）几张
     eng = S.eng = new Engine({
       keys: [k1, k2], model, spec, names, hints, butler: S.dagj, claude: S.claude, learned, keepSent: learnOn,
       log: (m, wait) => {
@@ -841,11 +883,11 @@ async function start(auto = false, woke = false, steal = false) {
     };
     let res = null;
     if (items.length) {
-      meterStart(total, base, woke ? WOKE : FISH);
+      meterStart(size, base, woke ? WOKE : FISH);
       res = await eng.run(items, {
-        progress: (d) => { if (!lost) meterTick(base + d, total); },
+        progress: (d) => { if (!lost) meterTick(base + d, size); },
         onUnfinished: async (it, why) => {
-          C.placeRows(run.rows, [{ no: it.no, kind: 'blank', fill: 'grey', left: true, note: `未完成：${why}（照片还在列表里，再点开始接着干）` }]);
+          C.placeRows(run.rows, [{ no: it.no, kind: 'blank', fill: 'grey', left: true, hash: it.q.hash, round: work.round, note: `未完成：${why}（照片还在列表里，再点开始接着干）` }]);
         },
         onPhoto: async (it, recs, err, side, stamped, by) => {   // 认完一张马上存：表、编号照片、干过的记录，最后清掉存的原照片
           const tag = tagOf(it.no), name = it.file.name;
@@ -853,7 +895,7 @@ async function start(auto = false, woke = false, steal = false) {
           eng.sent.delete(it.file);
           if (!(await still())) return;
           if (recs === null) {
-            C.placeRows(run.rows, [{ no: it.no, kind: 'blank', fill: 'red', retry: true, note: `✗ 识别失败：${err}（照片还在列表里，再点开始会重干）` }]);
+            C.placeRows(run.rows, [{ no: it.no, kind: 'blank', fill: 'red', retry: true, hash: it.q.hash, round: work.round, note: `✗ 识别失败：${err}（照片还在列表里，再点开始会重干）` }]);
             log(`✗ ${tag} ${name} · ${err}`);
             it.q.err = true;
             failOne('err', { no: it.no, q: it.q });
@@ -875,7 +917,7 @@ async function start(auto = false, woke = false, steal = false) {
           }
           C.placeRows(run.rows, recs.length ? recs.map(made)
             : [{ no: it.no, kind: 'blank', fill: 'red', note: spec ? `这张照片里没认出「${cat}」的记录` : '这张照片里没认出刀具破损记录' }]);
-          if (!spec) C.settle(run.rows);               // 这批里互相看一眼：同一个 MO 的机台、别的单子的日期、同一个 MO 的调试员
+          if (!spec) C.settle(run.rows, mine_);        // 这批里互相看一眼（只改这一轮的）：同一个 MO 的机台、别的单子的日期、同一个 MO 的调试员
           if (stamped) {
             try {
               await S.st.put('photos', `${id}/${it.no}`, stamped);
@@ -904,7 +946,8 @@ async function start(auto = false, woke = false, steal = false) {
     }
     await check();                                 // 中途被抢走了：这批归那个窗口收尾
     halted = !!(res && res.stopped);
-    const tl = C.tally(run.rows), kept = tl.ok + tl.failed > 0;
+    const all = C.tally(run.rows), kept = all.ok + all.failed > 0;
+    const tl = C.tally(run.rows.filter((r) => mine_.has(r.no))), got = tl.ok + tl.failed > 0;     // 这一轮的数
     if (!kept) await S.st.del('runs', id).catch(() => {});
     else { await saveRun(); S.cfg.lastRun = id; await saveCfg(true); ST.persist(); }   // 有东西了才跟浏览器要「别清」
     if (res) {
@@ -913,13 +956,13 @@ async function start(auto = false, woke = false, steal = false) {
         used: used ? ' · ' + used : '' }) + (kept ? t('log.sumXlsx', { xlsx: run.xlsx }) : ''));
     }
     meterStop();
-    bar(tl.ok + tl.failed, total);
+    bar(tl.ok + tl.failed, size);
     BD.closed = true;
-    BD.done = kept && !halted;
+    BD.done = got && !halted;
     status(res && res.stopped === C.MANUAL_STOP ? 'line.stopped' : null);
     if (!halted && res) phoneSay(t('say.done', { ok: tl.ok, bad: tl.failed }), true);
     const more = extra && S.queue.some((q) => extra.has(q));
-    if (kept && res && res.ok && !halted && !work.auto && !more && S.cfg.auto_open) openViewer(id);
+    if (got && res && res.ok && !halted && !work.auto && !more && S.cfg.auto_open) openViewer(id, Math.min(...mine_));
     if (res && res.stopped && res.stopped !== C.MANUAL_STOP) why('halted', { why: res.stopped });
     else if (res && !res.stopped && !res.ok && res.errors.length) why('failed', { e: res.errors[0][1] });
   } catch (e) {
@@ -1292,38 +1335,50 @@ function setupSettings() {
 const V = { runs: [], run: null, nos: [], cur: 0, url: '', rowsByNo: new Map(), tapAt: 0 };
 const TAP_GAP = 400;
 
-function runLabel(run) {
+function runWhen(run) {                          // 351 这批从几点到几点：头一张进来（老批看开批时间）– 最后一张进来
+  const stamp = (d) => [`${two(d.getMonth() + 1)}-${two(d.getDate())}`, `${two(d.getHours())}:${two(d.getMinutes())}`];
   const m = run.id.match(/^(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})/);
-  const when = m ? `${m[2]}-${m[3]} ${m[4]}:${m[5]}` : run.id;
-  return t('view.run', { when, n: run.total }) + (run.cat === C.BUILTIN ? '' : ' · ' + run.cat);
+  const from = run.firstIn ? new Date(run.firstIn) : m ? new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]) : null;
+  if (!from) return run.id;
+  const [day, at] = stamp(from);
+  const to = run.lastIn && run.lastIn - from.getTime() >= 60_000 ? stamp(new Date(run.lastIn)) : null;
+  if (!to || (to[0] === day && to[1] === at)) return `${day} ${at}`;
+  return `${day} ${at}–${to[0] === day ? to[1] : to.join(' ')}`;
+}
+function runLabel(run) {
+  return t('view.run', { when: runWhen(run), n: run.total }) + (run.cat === C.BUILTIN ? '' : ' · ' + run.cat);
 }
 
-async function openViewer(id = null) {
-  const dlg = $('#dlg-view');
+async function listRuns() {                     // 下拉里：新的在上
   const ids = (await S.st.keys('runs')).sort().reverse();
+  const options = [];
+  for (const rid of ids) {
+    const r = S.run && S.run.id === rid ? S.run : await S.st.get('runs', rid);
+    options.push(new Option(r ? runLabel(r) : rid, rid));
+  }
   V.runs = ids;
-  const sel = $('#vruns');
-  sel.textContent = '';
+  $('#vruns').replaceChildren(...options);
+}
+
+async function openViewer(id = null, start = null) {
+  const dlg = $('#dlg-view');
+  await listRuns();
+  const ids = V.runs;
   const has = ids.length > 0;
   $('#vbody').hidden = !has;
   $('#vempty').hidden = has;
   for (const b of ['#vprev', '#vnum', '#vgo', '#vnext', '#vccw', '#vcw', '#vxlsx', '#vfill', '#vzip', '#vcopy', '#vdel', '#vruns']) $(b).disabled = !has;
-  for (const rid of ids) {
-    const r = await S.st.get('runs', rid);
-    sel.add(new Option(r ? runLabel(r) : rid, rid));
-  }
   if (!dlg.open) dlg.showModal();
   $('#vphoto').focus({ preventScroll: true });   // 一打开 ←→ 就能翻页（别让下拉框抢了方向键）
-  if (has) await loadRun(id && ids.includes(id) ? id : (S.cfg.lastRun && ids.includes(S.cfg.lastRun) ? S.cfg.lastRun : ids[0]));
+  if (has) await loadRun(id && ids.includes(id) ? id : (S.cfg.lastRun && ids.includes(S.cfg.lastRun) ? S.cfg.lastRun : ids[0]), start);
   else $('#vinfo').textContent = '';
 }
 
 async function loadRun(id, start = null) {
-  V.run = S.run && S.run.id === id ? S.run : await S.st.get('runs', id);   // 正在干的这批：跟干活的用同一份，改的格子不会被盖掉
+  const saved = S.run && S.run.id === id ? S.run : await S.st.get('runs', id);
+  V.run = S.run && S.run.id === id ? S.run : saved;   // 正在干的这批：跟干活的用同一份，改的格子不会被盖掉（读的那一下刚开工也算）
   $('#vruns').value = id;
-  V.rowsByNo = new Map();
-  for (const r of V.run.rows) { if (!V.rowsByNo.has(r.no)) V.rowsByNo.set(r.no, []); V.rowsByNo.get(r.no).push(r); }
-  V.nos = [...new Set([...V.run.photos, ...V.rowsByNo.keys()])].sort((a, b) => a - b);
+  indexRows();
   fillState();
   if (!V.nos.length) {                             // 刚开工，一张还没认完
     V.cur = null;
@@ -1335,11 +1390,32 @@ async function loadRun(id, start = null) {
   await show(start && V.nos.includes(start) ? start : V.nos[0]);
 }
 
+function indexRows() {
+  V.rowsByNo = new Map();
+  for (const r of V.run.rows) { if (!V.rowsByNo.has(r.no)) V.rowsByNo.set(r.no, []); V.rowsByNo.get(r.no).push(r); }
+  V.nos = C.runNos(V.run);
+}
+const posText = (no, n) => t('view.pos', { no, n }) + (TOUCH ? t('view.posTouch') : '');
+
+// 351 开着的这批又认完了新照片：张数、能翻的号跟着长；手上正改的格子不动
+function viewerGrew(run) {
+  if (!$('#dlg-view').open || V.run !== run) return;
+  const cur = V.cur, had = V.rowsByNo.get(cur) || [], n = V.nos.length;
+  indexRows();
+  fillState();
+  const option = [...$('#vruns').options].find((o) => o.value === run.id);
+  if (option) option.text = runLabel(run);
+  if (!cur) { if (V.nos.length) show(V.nos[0]); return; }
+  if ($('#vinfo').textContent === posText(cur, n)) $('#vinfo').textContent = posText(cur, V.nos.length);
+  const now = V.rowsByNo.get(cur) || [];
+  if (!$('#vpanel .cell-ed') && (had.length !== now.length || had.some((r, i) => r !== now[i]))) show(cur);
+}
+
 async function show(no) {
   V.cur = no;
   $('#vnum').value = no ?? '';
   const n = V.nos.length;
-  $('#vinfo').textContent = no ? t('view.pos', { no, n }) + (TOUCH ? t('view.posTouch') : '') : '';
+  $('#vinfo').textContent = no ? posText(no, n) : '';
   const box = $('#vphoto');
   box.textContent = '';
   if (V.url) { URL.revokeObjectURL(V.url); V.url = ''; }
@@ -1474,19 +1550,27 @@ async function kbSnapshot() {                   // 拿样板资料当准绳（�
 
 // act（184 越用越准）：edit 打字改的、guess 点了猜的值；text 没给就是「对的」（ok）
 async function saveCell(rec, k, f, label, text, act = 'edit') {
+  const was = V.run;
+  const run = await latest(was);
+  if (run !== was && V.run === was) { V.run = run; indexRows(); }
+  if (!run.rows.includes(rec)) {                 // 手上这条是旧的那份里的：换成现在这份里的同一条
+    const now = run.rows.filter((r) => r.no === rec.no)[k];
+    if (!now || now.kind === 'blank') { fillPanel(rec.no); return; }
+    rec = now;
+  }
   const before = C.showValue(rec.values[f]);
   const wrote = C.copyValue(rec.values[f]);
   const color = (rec.red || []).includes(f) ? 'red' : (rec.orange || []).includes(f) ? 'orange' : '';
-  const builtin = V.run.cat === C.BUILTIN;
+  const builtin = run.cat === C.BUILTIN;
   const shiftWas = [C.showValue(rec.values.shift), (rec.red || []).includes('shift')];
-  C.checkCell(rec, f, { text, cat: V.run.cat, today: runDay(V.run), roster: builtin ? await roster() : [],
+  C.checkCell(rec, f, { text, cat: run.cat, today: runDay(run), roster: builtin ? await roster() : [],
     snapshot: builtin && f === 'setter' ? await kbSnapshot() : null });
   const after = C.showValue(rec.values[f]);
   const shiftNow = C.showValue(rec.values.shift);
   const shiftMoved = builtin && f === 'setter' && (rec.orange || []).includes('shift')
     && (shiftNow !== shiftWas[0] || (shiftWas[1] && !(rec.red || []).includes('shift')));
-  try { await S.st.put('runs', V.run.id, V.run); } catch (e) { $('#vinfo').textContent = t('view.saveErr', { e: e.message }); return; }
-  S.learn.touch(V.run, rec, k, f, { before: wrote, after: C.copyValue(rec.values[f]), act: text === undefined ? 'ok' : act, color })
+  try { await putRun(run); } catch (e) { $('#vinfo').textContent = t('view.saveErr', { e: e.message }); return; }
+  S.learn.touch(run, rec, k, f, { before: wrote, after: C.copyValue(rec.values[f]), act: text === undefined ? 'ok' : act, color })
     .catch(() => {});                                // 记不下不耽误改表
   const still = (rec.red || []).includes(f);
   let msg = still ? t('view.still', { label, v: after || t('empty'), why: I18N.note(rec.notes.split('；').pop()) })
@@ -1511,10 +1595,24 @@ async function feedRow(rec, k) {
   return added;
 }
 
-function step(d) {
-  if (!V.nos.length) return;
-  const i = Math.max(0, V.nos.indexOf(V.cur));
-  show(V.nos[Math.max(0, Math.min(V.nos.length - 1, i + d))]);
+// 351 翻到这批的头尾再翻：接着翻时间上前一批的最后一张、后一批的第 1 张，下拉跟着换
+async function step(d) {
+  if (!V.run || V.turning) return;
+  const i = Math.max(0, V.nos.indexOf(V.cur)) + d;
+  if (i >= 0 && i < V.nos.length) { show(V.nos[i]); return; }
+  V.turning = true;
+  try {
+    const batches = [];
+    for (const id of (await S.st.keys('runs')).sort()) {
+      const r = S.run && S.run.id === id ? S.run : await S.st.get('runs', id);
+      if (r) batches.push({ id, nos: C.runNos(r) });
+    }
+    const next = C.nextBatch(batches, V.run.id, d);
+    if (!next || !$('#dlg-view').open) return;
+    learnNow();
+    await listRuns();
+    await loadRun(next.id, next.no);
+  } finally { V.turning = false; }
 }
 
 async function ask(title, text, ok) {
@@ -1588,8 +1686,9 @@ function fillMemo(run, name) {
 }
 
 async function rememberFill(run, name, res, download) {
-  run.filled = { file: name, at: nowIso(), report: res.report, placed: res.placed, download };
-  await S.st.put('runs', run.id, run).catch(() => {});
+  const live = await latest(run);                  // 填的工夫里这批可能又进了照片：记在最新那份上
+  live.filled = run.filled = { file: name, at: nowIso(), report: res.report, placed: res.placed, download };
+  await putRun(live).catch(() => {});
 }
 
 async function sureToFill(run) {                   // 没核完：提醒一句，照样让填
@@ -1629,9 +1728,10 @@ async function fillCompany(run) {
       return;
     }
     const JSZip = await I.loadScript(JSZIP_LIB, 'JSZip');
-    const res = await F.fillBook(bytes, run.rows, { JSZip, ...fillMemo(run, h.name) });
+    const now = await latest(run);
+    const res = await F.fillBook(bytes, now.rows, { JSZip, ...fillMemo(now, h.name) });
     if (!res.bytes) { info(nothingLine(h.name, res)); return; }
-    await keepBackup(h.name, bytes, run);
+    await keepBackup(h.name, bytes, now);
     try {
       const w = await h.createWritable();
       await w.write(res.bytes);
@@ -1658,7 +1758,8 @@ async function fillByDownload(run, file) {         // 不能直接改文件的�
   if (!(await sureToFill(run))) return;
   try {
     const JSZip = await I.loadScript(JSZIP_LIB, 'JSZip');
-    const res = await F.fillBook(await file.arrayBuffer(), run.rows, { JSZip, ...fillMemo(run, file.name) });
+    const now = await latest(run);
+    const res = await F.fillBook(await file.arrayBuffer(), now.rows, { JSZip, ...fillMemo(now, file.name) });
     if (!res.bytes) { info(nothingLine(file.name, res)); return; }
     save(new Blob([res.bytes], { type: XLSX_MIME }), file.name);
     await rememberFill(run, file.name, res, true);
@@ -1696,10 +1797,11 @@ function setupCompany() {
       await w.close();
       const rest = ((await S.st.get('kv', 'cobackups')) || []).slice(1);
       await S.st.put('kv', 'cobackups', rest);
-      const r = last.run && await S.st.get('runs', last.run).catch(() => null);
+      const saved = last.run && await S.st.get('runs', last.run).catch(() => null);
+      const r = saved && S.run && S.run.id === saved.id ? S.run : saved;
       if (r) {                                       // 那批记着的「填在哪几行」也退回填之前：再点「填进公司表」照常填
         if (last.filled) r.filled = last.filled; else delete r.filled;
-        await S.st.put('runs', r.id, r);
+        await putRun(r);
         if (V.run && V.run.id === r.id) { V.run.filled = r.filled; fillState(); }
       }
       log(t('log.undone', { name: last.name, when }));
@@ -1792,7 +1894,12 @@ function setupViewer() {
     if (S.run && S.run.id === run.id) { $('#vinfo').textContent = t('view.busy'); return; }
     const yes = await ask(t('ask.del.title'), t('ask.del.text', { run: runLabel(run) }), t('ask.del.ok'));
     if (!yes) return;
-    for (const no of run.photos) await S.st.del('photos', `${run.id}/${no}`);
+    if (S.run && S.run.id === run.id) { $('#vinfo').textContent = t('view.busy'); return; }     // 问的工夫里开工了、又放进这批
+    const now = await latest(run);
+    const shut = (await S.st.get('kv', 'shut')) || {};          // 351：删掉的批不往更早的批里倒着放，下回另起一批
+    shut[now.cat] = Math.max(shut[now.cat] || 0, C.lastIn(now));
+    await S.st.put('kv', 'shut', shut);
+    for (const no of now.photos) await S.st.del('photos', `${now.id}/${no}`);
     await S.st.del('runs', run.id);
     if (S.cfg.lastRun === run.id) { delete S.cfg.lastRun; saveCfg(true); }
     log(t('log.deleted', { run: runLabel(run) }));
@@ -1846,10 +1953,10 @@ async function phoneFile(file, info) {          // 手机传来一张：跟选�
   if (flat < I.FLAT) { blankOne(file.name, flat, info); return; }
   phoneReal.set(info.batch, (phoneReal.get(info.batch) || 0) + 1);
   if ($('#quad').checked) {                     // 一张拍四份：手机传来的一样先切（原图存好了才让中转站删）
-    await S.quad.add(file, { id, phone: info.batch, seq: info.seq });
+    await S.quad.add(file, { id, phone: info.batch, seq: info.seq, in: Date.now() });
     return;
   }
-  const q = { file, id, phone: info.batch };
+  const q = { file, id, phone: info.batch, in: Date.now() };
   S.queue.push(q);
   if (S.busy) S.fresh++;
   else if (!S.why || !/^blank/.test(S.why.kind)) hideWhy();

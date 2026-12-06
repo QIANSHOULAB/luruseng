@@ -252,3 +252,18 @@ test('表里本来就有的才算重复：整行一样才算（工号带不带�
   assert.deepEqual(res.placed.map((p) => p.no), [2]);
   assert.equal(F.fillLine(res), 'OCT 第 7 行（1 条）；1 条表里本来就有，没重复填');
 });
+
+test('351 一个班一批：先填 1–8，再来 4 张后再填，1–8 就地改、9–12 接在后面', async () => {
+  const eight = Array.from({ length: 8 }, (_, i) => row(i + 1));
+  const first = await F.fillBook(await companyBook(), eight, { JSZip });
+  assert.deepEqual(first.report, [{ sheet: 'OCT', from: 7, to: 14, n: 8, created: false }]);
+  const edited = eight.map((r) => (r.no === 3 ? row(3, { setter: '9441' }) : r));
+  const all = [...edited, ...[9, 10, 11, 12].map((no) => row(no))];
+  const again = await F.fillBook(first.bytes, all, { JSZip, before: first.placed });
+  assert.deepEqual(again.report, [{ sheet: 'OCT', from: 15, to: 18, n: 4, created: false }]);
+  assert.deepEqual(again.updated, [{ no: 3, sheet: 'OCT', r: 9 }]);
+  assert.deepEqual([again.dup, again.kept], [0, []]);
+  assert.deepEqual(again.placed.map((p) => p.no), eight.map((r) => r.no).concat([9, 10, 11, 12]));
+  const oct = await (await open(again.bytes)).get('xl/worksheets/sheet2.xml');
+  assert.ok(rowXml(oct, 9).includes('>9441<') && rowXml(oct, 18).includes('>T12<'), rowXml(oct, 18));
+});

@@ -108,7 +108,7 @@ def main():
         channel = os.environ.get('E2E_CHANNEL')
         browser = pw.chromium.launch(**({'channel': channel} if channel else {}))
         ctx = browser.new_context(viewport={'width': 1280, 'height': 860}, locale='zh-CN')
-        ctx.add_init_script("window.LURUSENG_QUAD = false; try { localStorage.setItem('luruseng.lang', 'zh') } catch (e) {}")
+        ctx.add_init_script("window.LURUSENG_QUAD = false; window.LURUSENG_JOIN_MS = 0; try { localStorage.setItem('luruseng.lang', 'zh') } catch (e) {}")
 
         def tab():
             p = ctx.new_page()
